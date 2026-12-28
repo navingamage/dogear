@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>What the form loses: {{.Report.URL}}</title>
+<style>
+:root { color-scheme: light dark; --line: #8884; --quiet: light-dark(#666, #aaa) }
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 56rem; margin: 2rem auto; padding: 0 1rem }
+h1 { font-size: 1.4rem; margin: 0; overflow-wrap: anywhere }
+h2 { font-size: 1.05rem; margin: 0 }
+.verdict { font-size: 1.15rem; margin: .3rem 0 1.5rem }
+figure { margin: 0 0 2rem; max-width: 30rem }
+figcaption { font-weight: 600; margin-bottom: .4rem }
+article { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1.5rem; padding: 1rem 0; border-top: 1px solid var(--line) }
+article p { margin: .3rem 0 }
+.mark { font-weight: 700 }
+.lost .mark { color: #c62828 } .warned .mark { color: #b26a00 } .kept .mark { color: #2e7d32 }
+.quiet, .skipped { color: var(--quiet) }
+img { width: 100%; border: 1px solid var(--line); background: #fff }
+footer { color: var(--quiet); font-size: .9rem; border-top: 1px solid var(--line); padding-top: 1rem }
+@media (max-width: 40rem) { article { grid-template-columns: 1fr } }
+</style>
+</head>
+<body>
+<h1>{{.Report.URL}}</h1>
+<p class="verdict">{{.Summary}}</p>
+{{range .Report.Leftovers}}<article class="lost"><h2><span class="mark">✗</span> {{.}}</h2></article>
+{{end}}{{with .Report.Before}}<figure><figcaption>Filled in, before anything goes wrong</figcaption><img src="{{picture .}}" alt="The form with its answers"></figure>{{end}}
+{{range .Rows}}<article class="{{.Class}}"><div>
+<h2><span class="mark">{{if eq .Class "kept"}}✓{{else if eq .Class "skipped"}}·{{else if eq .Class "warned"}}!{{else}}✗{{end}}</span> {{.What}}</h2>
+<p>{{.Outcome}}</p>
+{{with .Gone}}<p class="quiet">gone: {{.}}</p>{{end}}
+{{with .Note}}<p class="quiet">{{.}}</p>{{end}}
+{{if ne .Class "skipped"}}{{with .Fix}}<p>{{.}}</p>{{end}}{{end}}
+</div>{{with .Picture}}<img src="{{picture .}}" alt="What the person was left with">{{end}}</article>
+{{end}}
+<footer><p>Made with <a href="https://github.com/navingamage/dogear">dogear</a>.</p></footer>
+</body>
+</html>

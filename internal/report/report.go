@@ -9,11 +9,11 @@ import (
 	"github.com/navingamage/dogear/internal/mishap"
 )
 
-// Count returns how many mishaps ended a given way.
+// Count returns how many mishaps ended a given way, leaving out accepted losses.
 func Count(r *mishap.Report, v mishap.Verdict) int {
 	n := 0
 	for _, x := range r.Results {
-		if x.Verdict == v {
+		if x.Verdict == v && !x.Allowed {
 			n++
 		}
 	}
@@ -44,6 +44,10 @@ func Text(w io.Writer, r *mishap.Report, colour bool) {
 		case mishap.Skipped:
 			mark, code, state = "·", dim, "not tried"
 		}
+		if x.Allowed {
+			mark, code, x.Fix = "~", dim, ""
+			state += " (allowed)"
+		}
 		fmt.Fprintf(w, "  %s %-42s %s\n", paint(code, mark), x.What, state)
 		if x.Note != "" {
 			fmt.Fprintf(w, "    %s\n", paint(dim, x.Note))
@@ -60,12 +64,12 @@ func Text(w io.Writer, r *mishap.Report, colour bool) {
 		}
 	}
 	for _, l := range r.Leftovers {
-		fmt.Fprintf(w, "\n  %s %s\n", paint(yellow, "!"), l)
+		fmt.Fprintf(w, "\n  %s %s\n", paint(red, "✗"), wrap(l, 4))
 	}
 	if len(fixes) > 0 {
 		fmt.Fprintln(w)
 		for _, f := range fixes {
-			fmt.Fprintf(w, "  → %s\n", f)
+			fmt.Fprintf(w, "  → %s\n", wrap(f, 4))
 		}
 	}
 	fmt.Fprintf(w, "\n  %s\n\n", Summary(r))
@@ -75,8 +79,36 @@ func Text(w io.Writer, r *mishap.Report, colour bool) {
 func Summary(r *mishap.Report) string {
 	tried := len(r.Results) - Count(r, mishap.Skipped)
 	lost := Count(r, mishap.Lost) + Count(r, mishap.Warned)
+	s := fmt.Sprintf("%d of %d mishaps cost the person their answers.", lost, tried)
 	if lost == 0 {
-		return fmt.Sprintf("Every answer survived all %d mishaps.", tried)
+		s = fmt.Sprintf("Every answer survived all %d mishaps.", tried)
+		if known := tried - Count(r, mishap.Kept); known > 0 {
+			s = fmt.Sprintf("Answers survived %d of %d mishaps, and the other losses are accepted.", tried-known, tried)
+		}
 	}
-	return fmt.Sprintf("%d of %d mishaps cost the person their answers.", lost, tried)
+	if len(r.Leftovers) > 0 {
+		s += " Some answers stayed behind for the next person to find."
+	}
+	return s
+}
+
+func wrap(s string, indent int) string {
+	const width = 78
+	var b strings.Builder
+	col := indent
+	for i, word := range strings.Fields(s) {
+		n := len([]rune(word))
+		if i > 0 {
+			if col+1+n > width {
+				b.WriteString("\n" + strings.Repeat(" ", indent))
+				col = indent
+			} else {
+				b.WriteByte(' ')
+				col++
+			}
+		}
+		b.WriteString(word)
+		col += n
+	}
+	return b.String()
 }

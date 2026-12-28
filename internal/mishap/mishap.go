@@ -667,7 +667,7 @@ func (s *session) submit() error {
 	if err != nil {
 		return err
 	}
-	s.net.quiet(12 * time.Second)
+	s.net.settle(12*time.Second, func() bool { return refused(s.p) })
 	return nil
 }
 
@@ -691,13 +691,13 @@ func (s *session) backToForm() error {
 		if err := s.p.Call("Page.navigateToHistoryEntry", chrome.M{"entryId": entries[i].ID}, nil); err != nil {
 			return err
 		}
-		s.net.quiet(8 * time.Second)
+		s.net.settle(8*time.Second, nil)
 		return nil
 	}
 	if err := s.p.Call("Page.reload", nil, nil); err != nil {
 		return err
 	}
-	s.net.quiet(8 * time.Second)
+	s.net.settle(8*time.Second, nil)
 	s.delivered = s.net.delivered() && !s.formShown()
 	return nil
 }
@@ -759,7 +759,7 @@ func (s *session) intact() bool { return len(s.missing()) == 0 }
 
 // settleMissing gives a page that restores its answers time to do it.
 func (s *session) settleMissing() []string {
-	chrome.WaitFor(1500*time.Millisecond, s.intact)
+	chrome.WaitFor(3*time.Second, s.intact)
 	return s.missing()
 }
 

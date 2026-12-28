@@ -44,7 +44,7 @@ Flags for check:
   --allow <id,id>          losses you accept, so they do not fail the check
   --html <file>            also write a report with pictures, to show other people
   --workers <n>            mishaps at a time (default 4)
-  --timeout <time>         longest wait for any one page (default 20s)
+  --timeout <time>         longest wait for any one page (default 40s)
   --json                   print the report as JSON
 
 Flags for demo:
@@ -172,7 +172,7 @@ func check(args []string, out, errw io.Writer) int {
 	fs.StringVar(&o.Form, "form", "", "")
 	fs.DurationVar(&o.Settle, "settle", time.Second, "")
 	fs.IntVar(&o.Workers, "workers", 4, "")
-	fs.DurationVar(&o.Browser.Timeout, "timeout", 20*time.Second, "")
+	fs.DurationVar(&o.Browser.Timeout, "timeout", 40*time.Second, "")
 	fs.IntVar(&o.Step, "step", 1, "")
 	html := fs.String("html", "", "")
 	allow := fs.String("allow", "", "")

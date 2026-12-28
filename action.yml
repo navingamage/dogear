@@ -1,0 +1,31 @@
+name: Find how a form loses answers
+description: Fills in a form, lets ordinary things go wrong, and fails when answers are lost.
+branding:
+  icon: bookmark
+  color: orange
+inputs:
+  url:
+    description: Address of the page with the form, on a test copy
+    required: true
+  args:
+    description: Extra flags, such as --cookie session=abc123 --html report.html
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version: "1.26"
+        cache: false
+    - name: Build dogear
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: go build -o "$RUNNER_TEMP/dogear" ./cmd/dogear
+    - name: Check
+      shell: bash
+      env:
+        URL: ${{ inputs.url }}
+        ARGS: ${{ inputs.args }}
+      run: |
+        read -ra args <<< "$ARGS"
+        "$RUNNER_TEMP/dogear" check "$URL" ${args[@]+"${args[@]}"}

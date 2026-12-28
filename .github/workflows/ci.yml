@@ -7,19 +7,23 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        go: ["1.26"]
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
 
       - uses: actions/setup-go@v5
         with:
-          go-version: ${{ matrix.go }}
-          cache: true
+          go-version: "1.26"
 
       - name: Check formatting
+        if: runner.os == 'Linux'
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
@@ -32,7 +36,27 @@ jobs:
         run: go vet ./...
 
       - name: Test
-        run: go test -race -coverprofile=coverage.out ./...
+        run: go test -race ./...
 
       - name: Build
         run: go build ./...
+
+  # Uses the action the way another project would.
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - name: Serve the demo forms
+        run: |
+          go build -o /tmp/demo ./cmd/dogear
+          /tmp/demo demo --serve > demo.txt &
+          for i in $(seq 20); do grep -q '^kept' demo.txt && break; sleep 0.5; done
+          echo "KEPT=$(awk '/^kept/{print $2}' demo.txt)" >> "$GITHUB_ENV"
+      - uses: ./
+        with:
+          url: ${{ env.KEPT }}
+          args: --cookie session=demo --html report.html
+      - run: test -s report.html

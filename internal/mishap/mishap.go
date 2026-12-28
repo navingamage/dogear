@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,8 @@ type Result struct {
 	Missing []string `json:"missing,omitempty"` // labels of the answers that went
 	Note    string   `json:"note,omitempty"`
 	Fix     string   `json:"fix,omitempty"`
+	Allowed bool     `json:"allowed,omitempty"` // accepted, so it does not count
+	Picture []byte   `json:"-"`                 // what they were left looking at, as a JPEG
 }
 
 // Report covers every mishap, and what is left on the computer afterwards.
@@ -49,18 +52,22 @@ type Report struct {
 	Questions []string `json:"questions"`
 	Results   []Result `json:"results"`
 	Leftovers []string `json:"leftovers,omitempty"`
+	Before    []byte   `json:"-"` // the form filled in, as a JPEG
 }
 
 // Options says which form to test and how.
 type Options struct {
-	URL     string
-	Form    string        // selector for the form, the largest when empty
-	Cookies []string      // name=value, to arrive signed in
-	Settle  time.Duration // time allowed for an autosave after the last answer
-	Only    []string
-	Workers int
-	Browser chrome.Options
-	Done    func(string)
+	URL      string
+	Form     string        // selector for the form, the largest when empty
+	Cookies  []string      // name=value, to arrive signed in
+	Settle   time.Duration // time allowed for an autosave after the last answer
+	Step     int           // which page of a longer form, the first when zero
+	Only     []string
+	Allow    []string // mishaps whose losses are accepted
+	Pictures bool     // photograph what is left
+	Workers  int
+	Browser  chrome.Options
+	Done     func(string)
 }
 
 type field struct {
@@ -146,6 +153,47 @@ var mishaps = []mishap{
 			}
 			return "", nil
 		}},
+	{"clear", "They press Clear instead of Send",
+		"Take the button away, or offer to undo it.", func(s *session) (string, error) {
+			var pressed bool
+			err := s.p.Eval(`(() => { const el = window.__form.querySelector('button[type=reset],input[type=reset]'); if (el) el.click(); return !!el })()`, &pressed)
+			if err == nil && !pressed {
+				return "there is no button that clears the form", errSkip
+			}
+			return "", err
+		}},
+	{"language", "They switch the page to another language",
+		"Carry the answers over, or save them as they are typed under a name both languages share.", func(s *session) (string, error) {
+			s.net.reset()
+			var pressed bool
+			err := s.p.Eval(`(() => {
+  const now = (document.documentElement.lang || 'en').slice(0, 2).toLowerCase();
+  const el = [...document.querySelectorAll('a[hreflang],a[lang]')].find((a) => {
+    const to = (a.hreflang || a.lang).slice(0, 2).toLowerCase();
+    return to !== now && to !== 'x-' && a.origin === location.origin && a.getBoundingClientRect().width > 1;
+  });
+  if (el) el.click();
+  return !!el;
+})()`, &pressed)
+			if err != nil {
+				return "", err
+			}
+			if !pressed {
+				return "there is no link marked as another language", errSkip
+			}
+			s.net.quiet(8 * time.Second)
+			return "", nil
+		}},
+	{"rotate", "They turn the phone, or resize the window",
+		"Keep one set of fields and change the layout with CSS.", func(s *session) (string, error) {
+			for _, size := range [][2]int{{390, 844}, {844, 390}} {
+				if err := s.p.Call("Emulation.setDeviceMetricsOverride", chrome.M{"width": size[0], "height": size[1], "deviceScaleFactor": 1, "mobile": false}, nil); err != nil {
+					return "", err
+				}
+				time.Sleep(400 * time.Millisecond)
+			}
+			return "", nil
+		}},
 	{"offline", "The connection drops as they send it",
 		"Send with script, keep the page up when it fails, and offer to try again.", func(s *session) (string, error) {
 			offline := func(on bool) error {
@@ -216,7 +264,7 @@ var mishaps = []mishap{
 				return "", err
 			}
 			s.net.reset()
-			if err := s.p.Goto(s.o.URL); err != nil {
+			if err := s.p.Goto(s.at); err != nil {
 				return "", err
 			}
 			s.net.quiet(8 * time.Second)
@@ -231,6 +279,11 @@ func Run(o Options) (*Report, error) {
 	}
 	if o.Settle == 0 {
 		o.Settle = time.Second
+	}
+	for _, id := range o.Allow {
+		if !slices.ContainsFunc(mishaps, func(m mishap) bool { return m.id == id }) {
+			return nil, fmt.Errorf("there is no mishap called %q, see `dogear list`", id)
+		}
 	}
 	chosen := mishaps
 	if len(o.Only) > 0 {
@@ -276,7 +329,7 @@ func Run(o Options) (*Report, error) {
 			return err
 		}, &errs[i])
 	}
-	if len(o.Only) == 0 {
+	if len(o.Only) == 0 || o.Pictures {
 		start("afterwards", func() error { return r.afterwards(b, o) }, &errs[len(chosen)])
 	}
 	wg.Wait()
@@ -288,8 +341,8 @@ func Run(o Options) (*Report, error) {
 	return r, nil
 }
 
-func try(b *chrome.Browser, o Options, m mishap) (Result, error) {
-	res := Result{ID: m.id, What: m.what}
+func try(b *chrome.Browser, o Options, m mishap) (res Result, err error) {
+	res = Result{ID: m.id, What: m.what}
 	s, err := begin(b, o)
 	if err != nil {
 		return res, err
@@ -304,6 +357,13 @@ func try(b *chrome.Browser, o Options, m mishap) (Result, error) {
 		return res, err
 	}
 	res.Answers = len(s.typed)
+	defer func() {
+		lost := res.Verdict == Lost || res.Verdict == Warned
+		res.Allowed = lost && slices.Contains(o.Allow, m.id)
+		if o.Pictures && lost {
+			res.Picture, _ = s.p.Picture()
+		}
+	}()
 	if s.delivered {
 		res.Verdict, res.Note = Kept, "reloading the error page sent them"
 		return res, nil
@@ -344,6 +404,13 @@ func (r *Report) afterwards(b *chrome.Browser, o Options) error {
 			r.Questions = append(r.Questions, f.Label)
 		}
 	}
+	if o.Pictures {
+		s.p.Eval("scrollTo(0, 0)", nil)
+		r.Before, _ = s.p.Picture()
+	}
+	if len(o.Only) > 0 {
+		return nil
+	}
 	stored := func() (string, error) {
 		var all string
 		err := s.p.Eval(`(() => { try { return JSON.stringify({...localStorage}) } catch { return '' } })()`, &all)
@@ -369,7 +436,7 @@ func (r *Report) afterwards(b *chrome.Browser, o Options) error {
 		}
 	}
 	s.net.reset()
-	if err := s.p.Goto(o.URL); err != nil {
+	if err := s.p.Goto(s.at); err != nil {
 		return err
 	}
 	s.net.quiet(8 * time.Second)
@@ -385,6 +452,7 @@ type session struct {
 	ctx      *chrome.Context
 	p        *chrome.Page
 	net      *network
+	at       string // address of the page being tested
 	fields   []field
 	typed    map[string]string // answers that differ from what the form began with
 	password string
@@ -401,7 +469,7 @@ func begin(b *chrome.Browser, o Options) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &session{o: o, ctx: ctx}
+	s := &session{o: o, ctx: ctx, at: o.URL}
 	if err := s.start(); err != nil {
 		ctx.Close()
 		return nil, err
@@ -415,17 +483,12 @@ func (s *session) open() error {
 		return err
 	}
 	s.p, s.net = p, watch(p)
-	p.On("Page.javascriptDialogOpening", func(raw json.RawMessage) {
-		var e struct {
-			Type string `json:"type"`
-		}
-		json.Unmarshal(raw, &e)
-		if e.Type == "beforeunload" {
+	p.OnDialog(func(kind, _ string) {
+		if kind == "beforeunload" {
 			s.mu.Lock()
 			s.warned = true
 			s.mu.Unlock()
 		}
-		p.Call("Page.handleJavaScriptDialog", chrome.M{"accept": true}, nil)
 	})
 	return nil
 }
@@ -440,39 +503,37 @@ func (s *session) start() error {
 	if err := s.open(); err != nil {
 		return err
 	}
-	var cookies []chrome.M
-	for _, c := range s.o.Cookies {
-		name, value, ok := strings.Cut(c, "=")
-		if !ok {
-			return fmt.Errorf("write the cookie as name=value, not %q", c)
-		}
-		cookies = append(cookies, chrome.M{"name": name, "value": value, "url": s.o.URL})
+	if err := s.p.SetCookies(s.at, s.o.Cookies); err != nil {
+		return err
 	}
-	if len(cookies) > 0 {
-		if err := s.p.Call("Network.setCookies", chrome.M{"cookies": cookies}, nil); err != nil {
-			return err
-		}
-	}
-	if err := s.p.Goto(s.o.URL); err != nil {
+	if err := s.p.Goto(s.at); err != nil {
 		return err
 	}
 	s.net.quiet(8 * time.Second)
-
-	var err error
-	if s.fields, err = s.read(); err != nil {
-		return err
-	}
-	answers := 0
-	for _, f := range s.fields {
-		if f.Type != "password" {
-			answers++
+	for step := 1; ; step++ {
+		if err := s.look(); err != nil {
+			return err
+		}
+		if step >= s.o.Step {
+			break
+		}
+		before := s.fields
+		if err := s.fill(); err != nil {
+			return err
+		}
+		if err := s.submit(); err != nil {
+			return err
+		}
+		if now, err := s.read(); err == nil && slices.EqualFunc(now, before, func(a, b field) bool { return a.Key == b.Key }) {
+			return fmt.Errorf("step %d would not let made-up answers through, so step %d was never reached", step, step+1)
 		}
 	}
-	if answers == 0 {
-		var at string
-		s.p.Eval("location.href", &at)
-		return fmt.Errorf("there is no form to fill in at %s\n  if you have to be signed in to see it, pass --cookie name=value", at)
+	if s.o.Step > 1 {
+		if err := s.p.Eval("location.href", &s.at); err != nil {
+			return err
+		}
 	}
+
 	before := map[string]string{}
 	for _, f := range s.fields {
 		before[f.Key] = f.Value
@@ -500,6 +561,22 @@ func (s *session) start() error {
 	s.fields = now
 	time.Sleep(s.o.Settle)
 	return nil
+}
+
+// look finds the questions on the page.
+func (s *session) look() error {
+	var err error
+	if s.fields, err = s.read(); err != nil {
+		return err
+	}
+	for _, f := range s.fields {
+		if f.Type != "password" {
+			return nil
+		}
+	}
+	var at string
+	s.p.Eval("location.href", &at)
+	return fmt.Errorf("there is no form to fill in at %s\n  if you have to be signed in to see it, pass --cookie name=value", at)
 }
 
 func (s *session) read() ([]field, error) {
@@ -605,7 +682,7 @@ func (s *session) backToForm() error {
 	if err != nil {
 		return err
 	}
-	want, _ := url.Parse(s.o.URL)
+	want, _ := url.Parse(s.at)
 	s.net.reset()
 	for i := at - 1; i >= 0; i-- {
 		if u, err := url.Parse(entries[i].URL); err != nil || u.Host != want.Host {
@@ -635,7 +712,7 @@ func (s *session) reopen() error {
 	if err := s.open(); err != nil {
 		return err
 	}
-	if err := s.p.Goto(s.o.URL); err != nil {
+	if err := s.p.Goto(s.at); err != nil {
 		return err
 	}
 	s.net.quiet(8 * time.Second)
@@ -646,7 +723,7 @@ func (s *session) cookies() ([]chrome.M, error) {
 	var out struct {
 		Cookies []chrome.M `json:"cookies"`
 	}
-	if err := s.p.Call("Network.getCookies", chrome.M{"urls": []string{s.o.URL}}, &out); err != nil {
+	if err := s.p.Call("Network.getCookies", chrome.M{"urls": []string{s.at}}, &out); err != nil {
 		return nil, err
 	}
 	for _, c := range out.Cookies {
@@ -690,7 +767,7 @@ func (s *session) settleMissing() []string {
 func (s *session) pressRestore() (string, error) {
 	var label string
 	err := s.p.Eval(`(() => {
-  const offer = /\b(restore|resume|recover)\b|continue (where|your|from)|pick up where|use (my |your )?(saved|draft)|load (my |your )?draft/i;
+  const offer = /\b(restore|resume|recover)\b|continue (where|your|from)|pick up where|use (my |your )?(saved|draft)|load (my |your )?draft|\bundo\b|bring .{0,20}back/i;
   for (const el of document.querySelectorAll('button,a,[role=button]')) {
     const r = el.getBoundingClientRect();
     const text = (el.innerText || '').trim();

@@ -8,7 +8,9 @@
     ['city', ['address-level2'], /\bcity\b|town/i],
     ['name', ['name', 'given-name', 'family-name'], /name/i],
   ];
-  const usable = (root) => [...root.querySelectorAll('input,select,textarea')].filter((el) => {
+  // The box people write in at length is often a rich text editor.
+  const editor = (el) => el.isContentEditable && !['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName);
+  const usable = (root) => [...root.querySelectorAll('input,select,textarea,[contenteditable]:not([contenteditable=false])')].filter((el) => {
     if (['hidden', 'submit', 'button', 'reset', 'image', 'file', 'search'].includes(el.type)) return false;
     if (el.disabled || el.readOnly) return false;
     const r = el.getBoundingClientRect();
@@ -41,23 +43,30 @@
   const els = usable(root);
   window.__form = root;
   window.__fields = els;
-  window.__submit = root.querySelector('button[type=submit],input[type=submit],button:not([type])') ||
-    [...root.querySelectorAll('button,[role=button]')].pop() || null;
+  // A form with several steps often puts Back before Next.
+  const wayBack = /^\W*(back|prev|previous|cancel|reset|clear|show|atr[aá]s|volver|retour|annuler|zur[uü]ck|abbrechen|voltar|indietro|terug)\b/i;
+  const buttons = [...root.querySelectorAll('button,input[type=submit],[role=button]')].filter((el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 1 && r.height > 1 && el.type !== 'reset' && !wayBack.test(el.innerText || el.value || el.getAttribute('aria-label') || '');
+  });
+  window.__submit = buttons.find((el) => el.getAttribute('type') === 'submit') ||
+    buttons.find((el) => el.tagName === 'BUTTON' && !el.getAttribute('type')) || buttons.pop() || null;
   const count = {};
   return els.map((el, i) => {
     const toggle = el.type === 'checkbox' || el.type === 'radio';
     // Names survive a reload and positions may not, so match on names.
-    const base = (el.name || el.id || labelOf(el) || el.type) + (toggle ? `=${el.value}` : '');
+    const base = (el.name || el.id || labelOf(el) || el.type || 'editor') + (toggle ? `=${el.value}` : '');
+    const rich = editor(el);
     count[base] = (count[base] || 0) + 1;
     return {
       index: i,
       key: count[base] > 1 ? `${base}#${count[base]}` : base,
       group: el.type === 'radio' ? el.name : '',
-      type: el.tagName === 'SELECT' ? 'select' : el.tagName === 'TEXTAREA' ? 'textarea' : el.type,
+      type: el.tagName === 'SELECT' ? 'select' : el.tagName === 'TEXTAREA' || rich ? 'textarea' : el.type,
       kind: kindOf(el),
       label: labelOf(el),
       required: el.required || el.getAttribute('aria-required') === 'true',
-      value: toggle ? String(el.checked) : el.value,
+      value: toggle ? String(el.checked) : rich ? el.innerText.replace(/\s+/g, ' ').trim() : el.value,
     };
   });
 }
